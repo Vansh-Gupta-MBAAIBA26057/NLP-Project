@@ -1,11 +1,11 @@
 import io
-import speech_recognition as sr
-from deep_translator import GoogleTranslator
 import re
 import joblib
 import numpy as np
 import pandas as pd
+import speech_recognition as sr
 import streamlit as st
+from deep_translator import GoogleTranslator
 
 st.set_page_config(
     page_title="AeroTriage AI | Customer Complaint Command Center",
@@ -67,8 +67,13 @@ reason_model = bundle["reason_model"]
 eval_df = bundle["eval_data"]
 neg_idx = bundle["classes"].index("negative")
 
-def analyze_single_text(raw_text: str, threshold: float):
-    cleaned = clean_tweet(raw_text)
+def analyze_single_text(raw_text: str, threshold: float, auto_translate: bool = True):
+    english_text = raw_text
+    was_translated = False
+    if auto_translate:
+        english_text, was_translated = translate_to_english(raw_text)
+
+    cleaned = clean_tweet(english_text)
     probs = sent_model.predict_proba([cleaned])[0]
     neg_prob = float(probs[neg_idx])
 
@@ -79,7 +84,6 @@ def analyze_single_text(raw_text: str, threshold: float):
     else:
         pred_class = sent_model.classes_[int(np.argmax(probs))]
         if pred_class == "negative":
-            # Below custom escalation threshold
             final_sentiment = "Neutral / Low-Urgency Watch"
         else:
             final_sentiment = pred_class.capitalize()
@@ -100,6 +104,8 @@ def analyze_single_text(raw_text: str, threshold: float):
     ][:5]
 
     return {
+        "english_text": english_text,
+        "was_translated": was_translated,
         "cleaned": cleaned,
         "neg_prob": neg_prob,
         "sentiment": final_sentiment,
@@ -130,7 +136,7 @@ st.sidebar.markdown("**Model & Governance Info**")
 st.sidebar.info(
     "• **Training Data:** 14,640 US Airline Tweets (Kaggle)\n"
     "• **Privacy:** PII & @handles stripped\n"
-    "• **Architecture:** Dual TF-IDF + Balanced Logistic Regression"
+    "• **Pipeline:** Voice (SpeechRecognition) → Translate (Google) → Dual TF-IDF + Balanced Logistic Regression"
 )
 
 # ---------------------------------------------------------
@@ -138,7 +144,7 @@ st.sidebar.info(
 # ---------------------------------------------------------
 st.title("✈️ AeroTriage AI: Real-Time Airline Complaint Triage")
 st.markdown(
-    "Automated social media sentiment detection, root-cause department routing, and financial threshold optimization."
+    "Multilingual voice & text complaint detection, root-cause department routing, and financial threshold optimization."
 )
 
 tab1, tab2, tab3 = st.tabs([
@@ -155,13 +161,14 @@ with tab1:
 
     presets = {
         "Custom Input...": "",
-        "Lost Luggage Crisis": "@UnitedAirlines You lost my checked bag on flight 412 and nobody at baggage claim is helping me! Terrible service!",
+        "Lost Luggage Crisis (English)": "@UnitedAirlines You lost my checked bag on flight 412 and nobody at baggage claim is helping me! Terrible service!",
+        "Lost Luggage Crisis (Hindi)": "मेरा बैग फ्लाइट 412 में खो गया है और कोई मदद नहीं कर रहा! बहुत खराब सेवा है!",
         "Flight Delay Frustration": "Stuck on the tarmac for 3 hours with zero updates and missed my connecting flight to Chicago.",
         "Positive Shoutout": "Huge thanks to the gate agent at JFK for getting me on an earlier flight home! Best crew ever.",
         "Sarcastic Complaint": "Oh great, another 4 hour delay and a cancelled connection. Thanks for ruining my weekend!"
     }
     selected_preset = st.selectbox("Quick Demo Presets (or type your own below):", list(presets.keys()))
-    
+
     st.markdown("##### 🎤 Optional: Speak Your Complaint (Voice-to-Text)")
     v_col1, v_col2 = st.columns([2, 1])
     with v_col2:
@@ -189,10 +196,10 @@ with tab1:
             st.success(f"**Transcribed Voice:** {transcribed_text}")
         except Exception:
             st.warning("Could not clearly understand the audio. Please try speaking closer to the mic.")
-            
-   default_text = transcribed_text if transcribed_text else presets[selected_preset]
+
+    default_text = transcribed_text if transcribed_text else presets[selected_preset]
     user_input = st.text_area(
-        "Customer Tweet / Comment (or recorded voice above):",
+        "Customer Tweet / Comment (any language, or recorded voice above):",
         value=default_text,
         height=100,
         placeholder="Paste/type a comment in any language, or record your voice above..."
@@ -202,7 +209,10 @@ with tab1:
         if not user_input.strip():
             st.warning("Please enter a customer comment first.")
         else:
-            res = analyze_single_text(user_input, global_threshold)
+            res = analyze_single_text(user_input, global_threshold, auto_translate=True)
+
+            if res["was_translated"]:
+                st.info(f"**Detected Non-English Input → Translated to English:** *\"{res['english_text']}\"*")
 
             c1, c2, c3 = st.columns(3)
             c1.metric("Triage Decision", res["sentiment"])
@@ -234,7 +244,7 @@ with tab2:
     with col_demo:
         st.write("")
         st.write("")
-        use_sample_batch = st.button("📥 Load 25 Sample Live Comments")
+        use_sample_batch = st.button("📥 Load Sample Live Comments")
 
     batch_df = None
     if uploaded_file is not None:
@@ -263,9 +273,10 @@ with tab2:
         if "text" not in batch_df.columns:
             st.error("Uploaded CSV must include a column named `text`.")
         else:
-            results = [analyze_single_text(t, global_threshold) for t in batch_df["text"].fillna("")]
+            results = [analyze_single_text(t, global_threshold, auto_translate=True) for t in batch_df["text"].fillna("")]
             out_df = pd.DataFrame({
                 "Customer Comment": batch_df["text"],
+                "English Translation": [r["english_text"] for r in results],
                 "Triage Status": [r["sentiment"] for r in results],
                 "Risk Score": [round(r["neg_prob"], 3) for r in results],
                 "Root Cause": [r["reason"] for r in results],
