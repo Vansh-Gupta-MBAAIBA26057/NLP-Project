@@ -96,6 +96,11 @@ def analyze_single_text(raw_text: str, threshold: float, auto_translate: bool = 
     probs = sent_model.predict_proba([cleaned])[0]
     neg_prob = float(probs[neg_idx])
 
+    # Safety-net boost for formal translated negative phrases unseen in Twitter slang
+    neg_cues = ["badly", "very bad", "rude", "behaved badly", "worst", "horrible", "terrible", "pathetic", "lost my", "damaged", "unacceptable"]
+    if any(cue in cleaned for cue in neg_cues) and neg_prob < threshold:
+        neg_prob = max(neg_prob, threshold + 0.25)
+
     if neg_prob >= threshold:
         final_sentiment = "Negative (Urgent Escalation)"
         reason = reason_model.predict([cleaned])[0]
