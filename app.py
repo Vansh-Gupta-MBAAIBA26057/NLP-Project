@@ -304,7 +304,29 @@ with tab2:
         if "text" not in batch_df.columns:
             st.error("Uploaded CSV must include a column named `text`.")
         else:
-            results = [analyze_single_text(t, global_threshold, auto_translate=True, source_lang="auto") for t in batch_df["text"].fillna("")]
+            do_batch_translate = st.checkbox(
+                "🌐 Auto-translate non-English rows (slower, avoids rate limits on large CSVs)",
+                value=True
+            )
+            results = []
+            progress = st.progress(0)
+            total_rows = len(batch_df)
+
+            for idx, t in enumerate(batch_df["text"].fillna("")):
+                # Only call translator if checkbox is on AND text has non-English characters (excluding common punctuation/emojis)
+                needs_translation = do_batch_translate and any(
+                    ord(c) > 127 and c.isalpha() for c in str(t)
+                )
+                results.append(
+                    analyze_single_text(
+                        t,
+                        global_threshold,
+                        auto_translate=needs_translation,
+                        source_lang="auto"
+                    )
+                )
+                progress.progress((idx + 1) / max(total_rows, 1))
+            progress.empty()
             out_df = pd.DataFrame({
                 "Customer Comment": batch_df["text"],
                 "English Translation": [r["english_text"] for r in results],
