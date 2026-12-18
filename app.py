@@ -34,13 +34,18 @@ def transcribe_audio(audio_bytes, lang_code: str) -> str:
         audio_data = recognizer.record(source)
     return recognizer.recognize_google(audio_data, language=lang_code)
 
-def translate_to_english(text: str) -> tuple[str, bool]:
+def translate_to_english(text: str, source_hint: str = "auto") -> tuple[str, bool]:
     """Auto-detects any Google-supported language and translates to English."""
     if not text or not text.strip():
         return text, False
     try:
-        translated = GoogleTranslator(source="auto", target="en").translate(text)
+        translated = GoogleTranslator(source=source_hint, target="en").translate(text)
         was_translated = translated.strip().lower() != text.strip().lower()
+        # Fallback: if Romanized Hinglish wasn't detected under 'auto', retry as 'hi'
+        if not was_translated and source_hint == "auto":
+            retry = GoogleTranslator(source="hi", target="en").translate(text)
+            if retry.strip().lower() != text.strip().lower():
+                return retry, True
         return translated, was_translated
     except Exception:
         return text, False
@@ -174,10 +179,10 @@ with tab1:
     with v_col2:
         voice_lang = st.selectbox(
             "Spoken Language",
-            options=["en-IN", "hi-IN", "ta-IN", "te-IN", "bn-IN", "es-ES", "fr-FR", "en-US"],
+            options=["hi-IN", "en-IN", "ta-IN", "te-IN", "bn-IN", "es-ES", "fr-FR", "en-US"],
             format_func=lambda x: {
-                "en-IN": "English (India)",
                 "hi-IN": "Hindi (हिंदी)",
+                "en-IN": "English (India)",
                 "ta-IN": "Tamil (தமிழ்)",
                 "te-IN": "Telugu (తెలుగు)",
                 "bn-IN": "Bengali (বাংলা)",
@@ -212,24 +217,30 @@ with tab1:
             res = analyze_single_text(user_input, global_threshold, auto_translate=True)
 
             if res["was_translated"]:
-                st.info(f"**Detected Non-English Input → Translated to English:** *\"{res['english_text']}\"*")
+                st.info(f"**🌐 Translated to English:** *\"{res['english_text']}\"*")
 
-            c1, c2, c3 = st.columns(3)
-            c1.metric("Triage Decision", res["sentiment"])
-            c2.metric("Negative Risk Score", f"{res['neg_prob']:.1%}", delta=f"Threshold: {global_threshold:.0%}", delta_color="off")
-            c3.metric("Assigned Department", res["department"])
+            # Color-coded banner (never truncates!)
+            if "Urgent" in res["sentiment"]:
+                st.error(f"### 🚨 {res['sentiment']} — Risk Score: {res['neg_prob']:.1%}")
+            elif "Watch" in res["sentiment"]:
+                st.warning(f"### ⚠️ {res['sentiment']} — Risk Score: {res['neg_prob']:.1%}")
+            else:
+                st.success(f"### ✅ {res['sentiment']} — Risk Score: {res['neg_prob']:.1%}")
 
-            st.divider()
+            # Clean visual risk bar
+            st.progress(min(max(res["neg_prob"], 0.0), 1.0))
+
+            # Full-width cards so text never gets cut off with "..."
             col_a, col_b = st.columns(2)
             with col_a:
+                st.markdown(f"**Assigned Department:**\n\n{res['department']}")
                 st.markdown(f"**Detected Root Cause:** `{res['reason']}`")
-                st.markdown(f"**Recommended Action:** {res['action']}")
             with col_b:
-                st.markdown("**Key Risk Trigger Phrases Detected:**")
+                st.markdown(f"**Recommended Action:**\n\n{res['action']}")
                 if res["triggers"]:
-                    st.write(", ".join([f"`{t}`" for t in res["triggers"]]))
+                    st.markdown("**Key Risk Triggers:** " + ", ".join([f"`{t}`" for t in res["triggers"]]))
                 else:
-                    st.write("_No high-risk complaint keywords detected._")
+                    st.markdown("**Key Risk Triggers:** _None detected._")
 
 # =========================================================
 # MODE 2: LIVE BATCH CSV UPLOADER
