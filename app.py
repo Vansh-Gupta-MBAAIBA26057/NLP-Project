@@ -1,3 +1,6 @@
+import io
+import speech_recognition as sr
+from deep_translator import GoogleTranslator
 import re
 import joblib
 import numpy as np
@@ -23,6 +26,24 @@ def clean_tweet(text: str) -> str:
     text = re.sub(r"[^a-z0-9\s!?']", " ", text)     # Keep basic punctuation cues (!, ?)
     text = re.sub(r"\s+", " ", text).strip()
     return text
+
+def transcribe_audio(audio_bytes, lang_code: str) -> str:
+    """Converts recorded WAV audio from st.audio_input into text."""
+    recognizer = sr.Recognizer()
+    with sr.AudioFile(io.BytesIO(audio_bytes)) as source:
+        audio_data = recognizer.record(source)
+    return recognizer.recognize_google(audio_data, language=lang_code)
+
+def translate_to_english(text: str) -> tuple[str, bool]:
+    """Auto-detects any Google-supported language and translates to English."""
+    if not text or not text.strip():
+        return text, False
+    try:
+        translated = GoogleTranslator(source="auto", target="en").translate(text)
+        was_translated = translated.strip().lower() != text.strip().lower()
+        return translated, was_translated
+    except Exception:
+        return text, False
 
 DEPARTMENT_MAP = {
     "Customer Service Issue": ("Customer Care Escalation Desk", "Assign senior agent within 15 mins; issue apology & service credit."),
@@ -140,11 +161,41 @@ with tab1:
         "Sarcastic Complaint": "Oh great, another 4 hour delay and a cancelled connection. Thanks for ruining my weekend!"
     }
     selected_preset = st.selectbox("Quick Demo Presets (or type your own below):", list(presets.keys()))
+    
+    st.markdown("##### 🎤 Optional: Speak Your Complaint (Voice-to-Text)")
+    v_col1, v_col2 = st.columns([2, 1])
+    with v_col2:
+        voice_lang = st.selectbox(
+            "Spoken Language",
+            options=["en-IN", "hi-IN", "ta-IN", "te-IN", "bn-IN", "es-ES", "fr-FR", "en-US"],
+            format_func=lambda x: {
+                "en-IN": "English (India)",
+                "hi-IN": "Hindi (हिंदी)",
+                "ta-IN": "Tamil (தமிழ்)",
+                "te-IN": "Telugu (తెలుగు)",
+                "bn-IN": "Bengali (বাংলা)",
+                "es-ES": "Spanish (Español)",
+                "fr-FR": "French (Français)",
+                "en-US": "English (US)"
+            }[x]
+        )
+    with v_col1:
+        audio_value = st.audio_input("Record a customer voice complaint")
+
+    transcribed_text = ""
+    if audio_value is not None:
+        try:
+            transcribed_text = transcribe_audio(audio_value.getvalue(), voice_lang)
+            st.success(f"**Transcribed Voice:** {transcribed_text}")
+        except Exception:
+            st.warning("Could not clearly understand the audio. Please try speaking closer to the mic.")
+            
+   default_text = transcribed_text if transcribed_text else presets[selected_preset]
     user_input = st.text_area(
-        "Customer Tweet / Comment:",
-        value=presets[selected_preset],
+        "Customer Tweet / Comment (or recorded voice above):",
+        value=default_text,
         height=100,
-        placeholder="Paste or type a live customer message here..."
+        placeholder="Paste/type a comment in any language, or record your voice above..."
     )
 
     if st.button("🚀 Analyze & Route Ticket", type="primary"):
