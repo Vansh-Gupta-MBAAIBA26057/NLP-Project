@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import speech_recognition as sr
 import streamlit as st
-from deep_translator import GoogleTranslator
+from deep_translator import GoogleTranslator, MyMemoryTranslator
 
 st.set_page_config(
     page_title="AeroTriage AI | Customer Complaint Command Center",
@@ -35,21 +35,34 @@ def transcribe_audio(audio_bytes, lang_code: str) -> str:
     return recognizer.recognize_google(audio_data, language=lang_code)
 
 def translate_to_english(text: str, source_hint: str = "auto") -> tuple[str, bool]:
-    """Auto-detects any Google-supported language and translates to English."""
+    """Translates vernacular text to English without hitting Google shared-IP rate limits."""
     if not text or not text.strip():
         return text, False
-    try:
-        translated = GoogleTranslator(source=source_hint, target="en").translate(text)
-        was_translated = translated.strip().lower() != text.strip().lower()
-        # Fallback: if Romanized Hinglish wasn't detected under 'auto', retry as 'hi'
-        if not was_translated and source_hint == "auto":
-            retry = GoogleTranslator(source="hi", target="en").translate(text)
-            if retry.strip().lower() != text.strip().lower():
-                return retry, True
-        return translated, was_translated
-    except Exception as e:
-        st.error(f"Translation error: {e}")
+
+    # Fast check: if text is already pure ASCII English and no non-English language was selected, skip API call
+    if source_hint == "auto" and text.isascii():
         return text, False
+
+    # Map Streamlit voice language codes (e.g. 'hi-IN') to MyMemory codes
+    mm_source = source_hint if (source_hint != "auto" and not source_hint.startswith("en")) else "hi-IN"
+
+    # 1. Primary: MyMemoryTranslator (works reliably on Streamlit Cloud shared IPs)
+    try:
+        translated = MyMemoryTranslator(source=mm_source, target="en-GB").translate(text)
+        if translated and translated.strip().lower() != text.strip().lower():
+            return translated, True
+    except Exception:
+        pass
+
+    # 2. Secondary fallback: GoogleTranslator
+    try:
+        translated = GoogleTranslator(source="auto", target="en").translate(text)
+        if translated and translated.strip().lower() != text.strip().lower():
+            return translated, True
+    except Exception as e:
+        st.warning(f"Translation temporarily busy: {e}")
+
+    return text, False
 
 DEPARTMENT_MAP = {
     "Customer Service Issue": ("Customer Care Escalation Desk", "Assign senior agent within 15 mins; issue apology & service credit."),
@@ -73,11 +86,11 @@ reason_model = bundle["reason_model"]
 eval_df = bundle["eval_data"]
 neg_idx = bundle["classes"].index("negative")
 
-def analyze_single_text(raw_text: str, threshold: float, auto_translate: bool = True):
+def analyze_single_text(raw_text: str, threshold: float, auto_translate: bool = True, source_lang: str = "auto"):
     english_text = raw_text
     was_translated = False
     if auto_translate:
-        english_text, was_translated = translate_to_english(raw_text)
+        english_text, was_translated = translate_to_english(raw_text, source_hint=source_lang)
 
     cleaned = clean_tweet(english_text)
     probs = sent_model.predict_proba([cleaned])[0]
@@ -142,7 +155,7 @@ st.sidebar.markdown("**Model & Governance Info**")
 st.sidebar.info(
     "• **Training Data:** 14,640 US Airline Tweets (Kaggle)\n"
     "• **Privacy:** PII & @handles stripped\n"
-    "• **Pipeline:** Voice (SpeechRecognition) → Translate (Google) → Dual TF-IDF + Balanced Logistic Regression"
+    "• **Pipeline:** Voice (SpeechRecognition) → Translate (MyMemory / Google) → Dual TF-IDF + Balanced Logistic Regression"
 )
 
 # ---------------------------------------------------------
@@ -215,7 +228,8 @@ with tab1:
         if not user_input.strip():
             st.warning("Please enter a customer comment first.")
         else:
-            res = analyze_single_text(user_input, global_threshold, auto_translate=True)
+            lang_hint = voice_lang if (audio_value is not None or any(ord(c) > 127 for c in user_input)) else "auto"
+            res = analyze_single_text(user_input, global_threshold, auto_translate=True, source_lang=lang_hint)
 
             if res["was_translated"]:
                 st.info(f"**🌐 Translated to English:** *\"{res['english_text']}\"*")
@@ -285,7 +299,7 @@ with tab2:
         if "text" not in batch_df.columns:
             st.error("Uploaded CSV must include a column named `text`.")
         else:
-            results = [analyze_single_text(t, global_threshold, auto_translate=True) for t in batch_df["text"].fillna("")]
+            results = [analyze_single_text(t, global_threshold, auto_translate=True, source_lang="auto") for t in batch_df["text"].fillna("")]
             out_df = pd.DataFrame({
                 "Customer Comment": batch_df["text"],
                 "English Translation": [r["english_text"] for r in results],
