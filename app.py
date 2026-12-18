@@ -47,7 +47,8 @@ def translate_to_english(text: str, source_hint: str = "auto") -> tuple[str, boo
             if retry.strip().lower() != text.strip().lower():
                 return retry, True
         return translated, was_translated
-    except Exception:
+    except Exception as e:
+        st.error(f"Translation error: {e}")
         return text, False
 
 DEPARTMENT_MAP = {
