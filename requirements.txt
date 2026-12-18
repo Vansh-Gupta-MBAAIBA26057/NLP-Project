@@ -3,3 +3,5 @@ pandas>=2.2.0
 numpy>=1.26.0
 scikit-learn>=1.8.0
 joblib>=1.4.0
+deep-translator>=1.11.4
+SpeechRecognition>=3.10.0
